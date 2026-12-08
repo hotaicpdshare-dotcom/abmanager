@@ -466,7 +466,11 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     if (cmd === "CMD-OK" || cmd === "") return onOk();
     const qm = /^QTY-([1-9]\d?)$/.exec(cmd);   // 快速數量卡 QTY-1～QTY-99：掃一次即設定並送出
     if (qm) return onQtyCard(+qm[1]);
-    if (/^(CMD|QTY)-/.test(cmd)) return err("無效的指令卡：" + cmd);
+    // 12/08 紙本數字條碼 DIG-0～DIG-9：只把數字加進數量、不送出（條碼機刷完會自動按 Enter，
+    // 單一數字＋Enter 可能被當成手打而直接送出）。效果同條碼機掃數字卡（SCAN1D），多位數刷完再按 Enter 送出。
+    const dg = /^DIG-(\d)$/.exec(cmd);
+    if (dg) return dispatch(dg[1], true);
+    if (/^(CMD|QTY|DIG)-/.test(cmd)) return err("無效的指令卡：" + cmd);
 
     const isDigits = /^\d+$/.test(cmd);
     const isEmpCard = /^E\d{5}$/.test(cmd);
