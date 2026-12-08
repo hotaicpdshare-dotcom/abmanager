@@ -861,43 +861,38 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
 
   // ===== 開機 =====
 
-  // ===== 螢幕數字條碼（12/08：鍵盤數字壞掉時，用條碼機刷畫面上的 0～9；掃到的效果同條碼機掃數字卡）=====
-  const C128 = ("212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 " +
-    "113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 " +
-    "232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 " +
-    "211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 " +
-    "121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 " +
-    "114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 " +
-    "114131 311141 411131 211412 211214 211232 2331112").split(" ");
-  const PAD_MODULE_PX = 3;          // 每個模組幾個像素（越大越好刷；太小條碼機可能讀不到）
-  function code128Svg(text) {       // Code 128 B：起始 104＋字元＋檢查碼＋結束 106，左右各留 10 模組空白
-    const vals = [104];
-    for (let i = 0; i < text.length; i++) vals.push(text.charCodeAt(i) - 32);
-    let sum = 104;
-    for (let i = 1; i < vals.length; i++) sum += vals[i] * i;
-    vals.push(sum % 103, 106);
-    let x = 10, rects = "";
-    vals.forEach(function (v) {
-      const p = C128[v];
-      for (let i = 0; i < p.length; i++) { const w = +p[i]; if (i % 2 === 0) rects += '<rect x="' + x + '" y="0" width="' + w + '" height="10"/>'; x += w; }
-    });
-    const W = x + 10;
-    return '<svg width="' + (W * PAD_MODULE_PX) + '" viewBox="0 0 ' + W + ' 10" preserveAspectRatio="none" shape-rendering="crispEdges">' +
-      '<rect width="' + W + '" height="10" fill="#fff"/><g fill="#000">' + rects + "</g></svg>";
+  // ===== 螢幕數字 QR（12/08：鍵盤數字壞掉時，用條碼機刷畫面上的 0～9）=====
+  // 內容就是「0」～「9」，和 cards.html 印的數字卡完全相同（qrcode-generator 1.4.4、錯誤更正 M、21×21）；
+  // 點陣先算好放在這裡（每列 21 bit＝6 位 hex），本頁不載外部函式庫。掃到的效果同條碼機掃數字卡（SCAN1D）。
+  const QR_DIGITS = {
+    "0": "1fda7f10444117405d175d5d17555d1052411fd57f001b001172f90daf2b056a7c0da4d41065c70011c41fd980104f2a17527f17432b174e7c1044d41fd5c5",
+    "1": "1fd07f105f41174c5d17515d174a5d104b411fd57f00170016eb4b19bfc81eca0d0f3e7c077d2400124a1fdf2a105836174df1175a7e175960104ca51fd890",
+    "2": "1fc17f10434117545d175f5d17515d1056411fd57f00180017c67c1a8bc81af9601413c906ed240011271fca9c105036175e9c175fc8175960104fc81fd126",
+    "3": "1fdb7f10434117455d17535d17555d1052411fd57f001f001172f90e9b2b17c27c0da4d711f5c70019c41fd18010472a175a7f174b2b174e7c104cd41fd1c5",
+    "4": "1fc97f104841175e5d17585d17515d105e411fd57f00180017c67c1b3bc816f560113fc80665260015271fce9c105436175a9c175bc81759601043c81fd126",
+    "5": "1fd37f104841174f5d17545d17555d105a411fd57f001f001172f90f2b2b1bce7c0888d6117dc5001dc41fd58010432a175e7f174f2b174e7c1040d41fd1c5",
+    "6": "1fc67f10404117435d174e5d17455d1053411fd57f000b0012d4a01a844616d983053e0e19c957001a3b1fc4a4105fb817467f175e0f1745111048d41fd31e",
+    "7": "1fd07f104741174c5d17515d17595d1056411fd57f001b00117ef916372b15da7c00b8d709cdc50015c41fd180104b2a175a7f174b2b174e7c104cd41fddc5",
+    "8": "1fd77f10464117445d175e5d17595d1052411fd57f001f00117ef9059b2b045e7c02acd40959c60015c41fd98010472a175a7f17432b174e7c104cd41fd1c5",
+    "9": "1fcd7f10464117555d17525d175d5d1056411fd57f00180017ca7c118bc80965601b1bca1e4125001d271fc29c105036175e9c1757c8175960104fc81fd126"
+  };
+  function qrSvg(hex) {             // 21×21 點陣＋四周 4 模組白邊
+    const n = 21, q = 4, W = n + 2 * q;
+    let d = "";
+    for (let r = 0; r < n; r++) {
+      const bits = parseInt(hex.substr(r * 6, 6), 16);
+      for (let c = 0; c < n; c++) if (bits & (1 << (n - 1 - c))) d += "M" + (c + q) + " " + (r + q) + "h1v1h-1z";
+    }
+    return '<svg viewBox="0 0 ' + W + " " + W + '" shape-rendering="crispEdges"><rect width="' + W + '" height="' + W +
+      '" fill="#fff"/><path fill="#000" d="' + d + '"/></svg>';
   }
   function buildDigitPad() {
     const el = $("digitPad");
     if (!el) return;
     let html = "";
     "1234567890".split("").forEach(function (d) {
-      html += '<div class="dp-cell"><span class="dp-lab">' + d + "</span>" + code128Svg(d) + "</div>";
+      html += '<div class="dp-cell"><span class="dp-lab">' + d + "</span>" + qrSvg(QR_DIGITS[d]) + "</div>";
     });
-    html += '<div class="dp-cell dp-ok"><span class="dp-lab">送出</span>' + code128Svg("CMD-OK") + "</div>";
-    // 切換模式：只顯示「另一個」模式（移入時只有「切換到 移出」，移出時只有「切換回 移入」），用對方的顏色，避免看成目前模式
-    html += '<div class="dp-sw dp-sw-out"><div class="dp-sw-t">切換到 移出 ▸</div>' + code128Svg("CMD-OUT") +
-      '<div class="dp-sw-s">目前是移入；刷這個才會改成移出（會清掉正在輸入的）</div></div>';
-    html += '<div class="dp-sw dp-sw-in"><div class="dp-sw-t">◂ 切換回 移入</div>' + code128Svg("CMD-IN") +
-      '<div class="dp-sw-s">目前是移出；刷這個才會改回移入（會清掉正在輸入的）</div></div>';
     el.innerHTML = html;
   }
 
