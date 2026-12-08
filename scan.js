@@ -79,7 +79,8 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
   let focusLost = false;
   let buf = "", tokLen = 0, tokSlow = false, lastKeyTs = 0, tokMaxGap = 0, lastInfo = null;
   let lastEndTs = 0, lastEndHad = false;   // 上一個結尾鍵（Enter／Tab）的時間、那次有沒有內容
-  const DUP_END_MS = 300;                  // 12/08：條碼機一次送兩個結尾鍵（Enter＋Enter／Tab＋Enter），第二個空的在這段時間內忽略，免得被當成「送出」
+  const DUP_END_MS = 300;
+  let composeBase = null, newCnt = 0, newSlow = false;   // DIG 拼到一半：已拼好的內容、之後又打進幾個字、那些字是不是慢慢打的                  // 12/08：條碼機一次送兩個結尾鍵（Enter＋Enter／Tab＋Enter），第二個空的在這段時間內忽略，免得被當成「送出」
   let partNo = "", partOrig = "", partLookup = null, qtyStr = "", empId = "";
   let partScan = "", partOrigText = "", partRawCode = "", partPm = "";   // partScan＝掃到的件號（已正規化、含確認碼）；partNo＝字典比對後的正式件號；partRawCode＝兩者不同時才有值；partPm＝exact/strip/miss/unloaded
   let errMsg = "", flashUntil = 0, noticeMsg = "", noticeUntil = 0;
@@ -468,10 +469,7 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     if (cmd === "CMD-OK" || cmd === "") return onOk();
     const qm = /^QTY-([1-9]\d?)$/.exec(cmd);   // 快速數量卡 QTY-1～QTY-99：掃一次即設定並送出
     if (qm) return onQtyCard(+qm[1]);
-    // 12/08 紙本數字條碼 DIG-0～DIG-9：只把數字加進數量、不送出（條碼機刷完會自動按 Enter，
-    // 單一數字＋Enter 可能被當成手打而直接送出）。效果同條碼機掃數字卡（SCAN1D），多位數刷完再按 Enter 送出。
-    const dg = /^DIG-(\d)$/.exec(cmd);
-    if (dg) return dispatch(dg[1], true);
+    // DIG-0～DIG-9 在 endToken 就換成數字接到輸入中（見 endToken），走到這裡的 DIG- 都是無效內容
     if (/^(CMD|QTY|DIG)-/.test(cmd)) return err("無效的指令卡：" + cmd);
 
     const isDigits = /^\d+$/.test(cmd);
@@ -544,9 +542,10 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     const ts = e.timeStamp;
     if (okUntil) { okUntil = 0; scheduleRender(); }   // 任何按鍵收掉成功覆蓋層，按鍵照常處理
     if (k === "Enter" || k === "Tab") { e.preventDefault(); endToken(ts); return; }
-    if (k === "Escape") { e.preventDefault(); buf = ""; resetTok(); doCancel(); touchIdle(); scheduleRender(); return; }
+    if (k === "Escape") { e.preventDefault(); buf = ""; composeBase = null; resetTok(); doCancel(); touchIdle(); scheduleRender(); return; }
     if (k === "Backspace") {
       e.preventDefault();
+      composeBase = null;
       if (buf) { buf = buf.slice(0, -1); tokSlow = true; if (!buf) resetTok(); }
       else if ((state === "IN_QTY" || state === "OUT_QTY") && qtyStr) qtyStr = qtyStr.slice(0, -1);
       else if (state === "OUT_EMP" && qtyStr) { qtyStr = qtyStr.slice(0, -1); if (!qtyStr) setState("OUT_QTY"); }
@@ -561,15 +560,38 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
         if (g > tokMaxGap) tokMaxGap = g;
         if (g > SCAN_GAP_MS) tokSlow = true;
       }
+      if (composeBase !== null) { if (newCnt > 0 && ts - lastKeyTs > SCAN_GAP_MS) newSlow = true; newCnt++; }
       buf += k; tokLen++; lastKeyTs = ts;
       scheduleRender();
     }
   }
   function endToken(ts) {
-    if (!buf && lastEndHad && ts - lastEndTs < DUP_END_MS) {   // 緊跟在有內容的條碼後面、空的結尾鍵：條碼機多送的，忽略
+    // 緊跟在有內容的條碼後面、中間沒有再打字的結尾鍵：條碼機多送的，忽略（刷 DIG 拼到一半時輸入欄不是空的，也要忽略）
+    if (lastEndHad && ts - lastEndTs < DUP_END_MS && lastKeyTs <= lastEndTs) {
       lastEndHad = false;
       return;
     }
+    // 12/08 紙本數字條碼 DIG-0～DIG-9（鍵盤數字鍵壞掉時用）：換成數字、接在正在輸入的內容後面，不結束輸入。
+    // 件號＝英文用鍵盤打、數字刷條碼，拼完按鍵盤 Enter；數量、工號也一樣。拼出來的內容一律當成手打。
+    if (/DIG-\d/i.test(buf)) {
+      buf = buf.replace(/DIG-(\d)/gi, "$1");
+      tokLen = buf.length; tokSlow = true;
+      lastEndTs = ts; lastEndHad = true;           // 條碼機多送的第二個結尾鍵照樣忽略
+      composeBase = buf; newCnt = 0; newSlow = false;
+      errMsg = ""; beep("digit"); touchIdle(); scheduleRender();
+      return;
+    }
+    // 拼好數字後沒按 Enter 就直接掃了別的條碼（例如移出時接著掃工號卡）：先把拼好的當成手打送出，再處理掃到的
+    if (composeBase !== null && newCnt >= 4 && !newSlow && buf.length === composeBase.length + newCnt && buf.indexOf(composeBase) === 0) {
+      const a = composeBase, b = buf.slice(a.length);
+      composeBase = null; lastEndTs = ts; lastEndHad = true; buf = ""; resetTok();
+      lastInfo = { raw: a + "｜" + b, gap: 0, scanned: true };
+      handleToken(a, false);
+      handleToken(b, true);
+      scheduleRender();
+      return;
+    }
+    composeBase = null;
     lastEndTs = ts; lastEndHad = buf.length > 0;
     if (tokLen > 0) {
       const g = ts - lastKeyTs;
