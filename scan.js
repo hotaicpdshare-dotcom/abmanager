@@ -78,6 +78,8 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
   let fatalMsg = "";
   let focusLost = false;
   let buf = "", tokLen = 0, tokSlow = false, lastKeyTs = 0, tokMaxGap = 0, lastInfo = null;
+  let lastEndTs = 0, lastEndHad = false;   // 上一個結尾鍵（Enter／Tab）的時間、那次有沒有內容
+  const DUP_END_MS = 300;                  // 12/08：條碼機一次送兩個結尾鍵（Enter＋Enter／Tab＋Enter），第二個空的在這段時間內忽略，免得被當成「送出」
   let partNo = "", partOrig = "", partLookup = null, qtyStr = "", empId = "";
   let partScan = "", partOrigText = "", partRawCode = "", partPm = "";   // partScan＝掃到的件號（已正規化、含確認碼）；partNo＝字典比對後的正式件號；partRawCode＝兩者不同時才有值；partPm＝exact/strip/miss/unloaded
   let errMsg = "", flashUntil = 0, noticeMsg = "", noticeUntil = 0;
@@ -564,6 +566,11 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     }
   }
   function endToken(ts) {
+    if (!buf && lastEndHad && ts - lastEndTs < DUP_END_MS) {   // 緊跟在有內容的條碼後面、空的結尾鍵：條碼機多送的，忽略
+      lastEndHad = false;
+      return;
+    }
+    lastEndTs = ts; lastEndHad = buf.length > 0;
     if (tokLen > 0) {
       const g = ts - lastKeyTs;
       if (g > tokMaxGap) tokMaxGap = g;
