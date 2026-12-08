@@ -860,7 +860,49 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
   }
 
   // ===== 開機 =====
+
+  // ===== 螢幕數字條碼（12/08：鍵盤數字壞掉時，用條碼機刷畫面上的 0～9；掃到的效果同條碼機掃數字卡）=====
+  const C128 = ("212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 " +
+    "113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 " +
+    "232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 " +
+    "211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 " +
+    "121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 " +
+    "114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 " +
+    "114131 311141 411131 211412 211214 211232 2331112").split(" ");
+  const PAD_MODULE_PX = 3;          // 每個模組幾個像素（越大越好刷；太小條碼機可能讀不到）
+  function code128Svg(text) {       // Code 128 B：起始 104＋字元＋檢查碼＋結束 106，左右各留 10 模組空白
+    const vals = [104];
+    for (let i = 0; i < text.length; i++) vals.push(text.charCodeAt(i) - 32);
+    let sum = 104;
+    for (let i = 1; i < vals.length; i++) sum += vals[i] * i;
+    vals.push(sum % 103, 106);
+    let x = 10, rects = "";
+    vals.forEach(function (v) {
+      const p = C128[v];
+      for (let i = 0; i < p.length; i++) { const w = +p[i]; if (i % 2 === 0) rects += '<rect x="' + x + '" y="0" width="' + w + '" height="10"/>'; x += w; }
+    });
+    const W = x + 10;
+    return '<svg width="' + (W * PAD_MODULE_PX) + '" viewBox="0 0 ' + W + ' 10" preserveAspectRatio="none" shape-rendering="crispEdges">' +
+      '<rect width="' + W + '" height="10" fill="#fff"/><g fill="#000">' + rects + "</g></svg>";
+  }
+  function buildDigitPad() {
+    const el = $("digitPad");
+    if (!el) return;
+    let html = "";
+    "1234567890".split("").forEach(function (d) {
+      html += '<div class="dp-cell"><span class="dp-lab">' + d + "</span>" + code128Svg(d) + "</div>";
+    });
+    html += '<div class="dp-cell dp-ok"><span class="dp-lab">送出</span>' + code128Svg("CMD-OK") + "</div>";
+    // 切換模式：只顯示「另一個」模式（移入時只有「切換到 移出」，移出時只有「切換回 移入」），用對方的顏色，避免看成目前模式
+    html += '<div class="dp-sw dp-sw-out"><div class="dp-sw-t">切換到 移出 ▸</div>' + code128Svg("CMD-OUT") +
+      '<div class="dp-sw-s">目前是移入；刷這個才會改成移出（會清掉正在輸入的）</div></div>';
+    html += '<div class="dp-sw dp-sw-in"><div class="dp-sw-t">◂ 切換回 移入</div>' + code128Svg("CMD-IN") +
+      '<div class="dp-sw-s">目前是移出；刷這個才會改回移入（會清掉正在輸入的）</div></div>';
+    el.innerHTML = html;
+  }
+
   function init() {
+    buildDigitPad();
     document.body.dataset.state = "BOOT";
     if (!FLOOR) return fatal("網址缺少樓層 ?floor=2F、3F 或 EXTRA");
     $("floor").textContent = FLOOR;
