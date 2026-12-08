@@ -170,24 +170,3 @@ body.flash-on { --bg: var(--err-bg); }
 .ov-fatal .t1 { font-size: 8vh; }
 
 #dbg { position: fixed; right: 6px; bottom: 6px; z-index: 70; background: #000; color: #0f0; font: 14px/1.3 Consolas, monospace; padding: 4px 8px; border-radius: 4px; opacity: .85; }
-
-/* 12/08 螢幕數字條碼：件號／數量區塊右邊 */
-#main { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 1.5vw; align-content: start; }
-#main > * { grid-column: 1; }
-#main > #digitPad { grid-column: 2; grid-row: 1 / span 6; align-self: start; }
-#digitPad { display: grid; grid-template-columns: repeat(2, auto); gap: 0.6vh 0.8vw; padding: 0.6vh 0.6vw;
-  background: #fff; border: 0.3vh solid var(--line); border-radius: 1vh; }
-.dp-cell { display: flex; align-items: center; gap: 0.6vw; }
-.dp-lab { font-size: 4.2vh; font-weight: 900; width: 1.4em; text-align: center; color: var(--ink); }
-.dp-cell svg { height: 6.4vh; display: block; }
-.dp-ok { grid-column: 1 / span 2; justify-content: center; }
-.dp-ok .dp-lab { font-size: 3.2vh; width: auto; }
-body[data-state$="_PART"] #digitPad .dp-cell:not(.dp-ok) { opacity: 0.3; }   /* 還沒掃件號：數字用不到，淡化 */
-.dp-sw { grid-column: 1 / span 2; margin-top: 0.8vh; padding: 0.5vh 0.6vw 0.6vh; border: 0.4vh dashed; border-radius: 1vh;
-  display: flex; flex-direction: column; align-items: center; gap: 0.3vh; }
-.dp-sw svg { height: 5.4vh; display: block; }
-.dp-sw-t { font-size: 3.2vh; font-weight: 900; line-height: 1.1; }
-.dp-sw-s { font-size: 1.7vh; color: var(--muted); }
-.dp-sw-out { border-color: var(--orange); background: var(--bg-out); } .dp-sw-out .dp-sw-t { color: var(--orange); }
-.dp-sw-in { border-color: var(--blue); background: var(--bg-in); }   .dp-sw-in .dp-sw-t { color: var(--blue); }
-body[data-mode="IN"] .dp-sw-in, body[data-mode="OUT"] .dp-sw-out { display: none; }
