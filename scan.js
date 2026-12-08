@@ -80,7 +80,8 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
   let buf = "", tokLen = 0, tokSlow = false, lastKeyTs = 0, tokMaxGap = 0, lastInfo = null;
   let lastEndTs = 0, lastEndHad = false;   // 上一個結尾鍵（Enter／Tab）的時間、那次有沒有內容
   const DUP_END_MS = 300;
-  let composeBase = null, newCnt = 0, newSlow = false;   // DIG 拼到一半：已拼好的內容、之後又打進幾個字、那些字是不是慢慢打的                  // 12/08：條碼機一次送兩個結尾鍵（Enter＋Enter／Tab＋Enter），第二個空的在這段時間內忽略，免得被當成「送出」
+  let composeBase = null, newCnt = 0, newSlow = false;
+  let lastGap = Infinity;                  // 最後一個字和前一個字的間隔（判斷「單獨掃到一個數字」）   // DIG 拼到一半：已拼好的內容、之後又打進幾個字、那些字是不是慢慢打的                  // 12/08：條碼機一次送兩個結尾鍵（Enter＋Enter／Tab＋Enter），第二個空的在這段時間內忽略，免得被當成「送出」
   let partNo = "", partOrig = "", partLookup = null, qtyStr = "", empId = "";
   let partScan = "", partOrigText = "", partRawCode = "", partPm = "";   // partScan＝掃到的件號（已正規化、含確認碼）；partNo＝字典比對後的正式件號；partRawCode＝兩者不同時才有值；partPm＝exact/strip/miss/unloaded
   let errMsg = "", flashUntil = 0, noticeMsg = "", noticeUntil = 0;
@@ -561,6 +562,7 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
         if (g > SCAN_GAP_MS) tokSlow = true;
       }
       if (composeBase !== null) { if (newCnt > 0 && ts - lastKeyTs > SCAN_GAP_MS) newSlow = true; newCnt++; }
+      lastGap = buf ? ts - lastKeyTs : Infinity;
       buf += k; tokLen++; lastKeyTs = ts;
       scheduleRender();
     }
@@ -573,7 +575,9 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     }
     // 12/08 紙本數字條碼 DIG-0～DIG-9（鍵盤數字鍵壞掉時用）：換成數字、接在正在輸入的內容後面，不結束輸入。
     // 件號＝英文用鍵盤打、數字刷條碼，拼完按鍵盤 Enter；數量、工號也一樣。拼出來的內容一律當成手打。
-    if (/DIG-\d/i.test(buf)) {
+    // 只有一個數字的紙本條碼（12/08 15:26 那版）也一樣：條碼機很快地送「一個數字＋結尾鍵」，前一個字隔很久（或沒有）
+    const oneDigit = /\d$/.test(buf) && ts - lastKeyTs <= SCAN_GAP_MS && lastGap > SCAN_GAP_MS;
+    if (/DIG-\d/i.test(buf) || oneDigit) {
       buf = buf.replace(/DIG-(\d)/gi, "$1");
       tokLen = buf.length; tokSlow = true;
       lastEndTs = ts; lastEndHad = true;           // 條碼機多送的第二個結尾鍵照樣忽略
@@ -586,8 +590,12 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
       const a = composeBase, b = buf.slice(a.length);
       composeBase = null; lastEndTs = ts; lastEndHad = true; buf = ""; resetTok();
       lastInfo = { raw: a + "｜" + b, gap: 0, scanned: true };
-      // 還在輸入件號時改掃件號條碼＝以條碼為準，拼到一半的丟掉；數量／工號階段則先處理拼好的數字
-      if (state !== "IN_PART" && state !== "OUT_PART") handleToken(a, false);
+      // 還在輸入件號時改掃件號條碼＝以條碼為準，拼到一半的丟掉。
+      // 數量階段：拼好的數字先放進數量（不送出，同條碼機掃數字卡），再處理掃到的（工號卡、送出卡、快速數量卡）
+      if (state === "IN_PART" || state === "OUT_PART") { /* 丟掉 a */ }
+      else if (/^\d+$/.test(a) && (state === "IN_QTY" || state === "OUT_QTY" || (state === "OUT_EMP" && a.length <= 4))) {
+        if (appendDigits(a) && state === "OUT_QTY") setState("OUT_EMP");
+      } else handleToken(a, false);
       handleToken(b, true);
       scheduleRender();
       return;
