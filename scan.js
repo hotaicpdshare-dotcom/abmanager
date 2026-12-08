@@ -586,7 +586,8 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
       const a = composeBase, b = buf.slice(a.length);
       composeBase = null; lastEndTs = ts; lastEndHad = true; buf = ""; resetTok();
       lastInfo = { raw: a + "｜" + b, gap: 0, scanned: true };
-      handleToken(a, false);
+      // 還在輸入件號時改掃件號條碼＝以條碼為準，拼到一半的丟掉；數量／工號階段則先處理拼好的數字
+      if (state !== "IN_PART" && state !== "OUT_PART") handleToken(a, false);
       handleToken(b, true);
       scheduleRender();
       return;
