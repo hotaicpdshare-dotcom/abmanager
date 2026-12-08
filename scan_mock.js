@@ -30,6 +30,8 @@
   var FAIL_P = parseFloat(P.get("fail")) || 0;
   var LOST_P = parseFloat(P.get("lost")) || 0;
   var OFFLINE = P.get("offline") === "1";
+  var OLD_BE = P.get("mockbe") === "old";   // 模擬 12/08 以前的後端：移出一定要工號、版本 scan-v1-20261018b
+  var VERSION = OLD_BE ? "scan-v1-20261018b" : "scan-v1-20261208a";
 
   function load(key, dflt) {
     try { var s = localStorage.getItem(key); return s ? JSON.parse(s) : dflt; } catch (e) { return dflt; }
@@ -91,6 +93,12 @@
   }
   function process_(p) {
     var action = p.action;
+    if (action === "ping") return { success: true, backendVersion: VERSION };
+    if (action === "exportAbnormalCache") {
+      var all = load(K_CASES, []).filter(function (r) { return r.stage !== "已結案" && remaining(r) > 0; });
+      return { success: true, cacheSchemaVersion: 1, backendVersion: VERSION, generatedAt: new Date().toISOString(), count: all.length,
+        cases: all.map(function (r) { return { caseNo: r.caseNo, floor: r.floor, partNo: r.partNo, qty: remaining(r), stage: r.stage, partNoRaw: r.partRaw || "" }; }) };
+    }
     if (action !== "scanIn" && action !== "scanOut") return fail("UNKNOWN_ACTION", "後端尚未支援此動作", true);
 
     // 1. 參數驗證（不記錄到 requests）
@@ -114,9 +122,12 @@
     }
     var empId = "";
     if (action === "scanOut") {
-      var em = /^E?(\d{5})$/i.exec(String(p.employeeId || ""));
-      if (!em) return fail("BAD_EMPLOYEE_FORMAT", "工號必須是 5 碼數字", false);
-      empId = em[1];
+      var es = String(p.employeeId || "").trim();
+      if (es || OLD_BE) {
+        var em = /^E?(\d{5})$/i.exec(es);
+        if (!em) return fail("BAD_EMPLOYEE_FORMAT", "工號必須是 5 碼數字", false);
+        empId = em[1];
+      }
     }
     var partName = String(p.partName || "").replace(/[\r\n]/g, " ").slice(0, 40);
 
@@ -155,9 +166,12 @@
     }
 
     // scanOut
-    var emp = EMPLOYEES[empId];
-    if (!emp) return record(fail("EMPLOYEE_NOT_FOUND", "查無此工號", false));
-    if (!emp.active) return record(fail("EMPLOYEE_INACTIVE", "此工號已停用", false));
+    var emp = { name: "" };
+    if (empId) {
+      emp = EMPLOYEES[empId];
+      if (!emp) return record(fail("EMPLOYEE_NOT_FOUND", "查無此工號", false));
+      if (!emp.active) return record(fail("EMPLOYEE_INACTIVE", "此工號已停用", false));
+    }
 
     var R = [partNo]; if (partRaw && R.indexOf(partRaw) < 0) R.push(partRaw);
     var open = cases.filter(function (r) { return r.floor === floor && r.stage !== "已結案" && remaining(r) > 0; });

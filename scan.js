@@ -1,6 +1,6 @@
 // 掃描登錄頁（正式連線版：LIVE_ENABLED=true；加 ?mock=1 可改用本機模擬後端）
 // ===== 常數區（SPEC §14；待使用者確認的值都集中在這裡）=====
-const APP_VERSION = "scan-v2-20261027a";
+const APP_VERSION = "scan-v2-20261208i";
 const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbz4fo57pHMrfGKFtATlR6NY9gVZN6fm32G3eRPbWDtdYOMJX6e86CiVHLq-_P5Paw_z5Q/exec";       // 上線時填入新後端 /exec 網址（GOLIVE_SPEC §C1）；空白時即使 LIVE_ENABLED=true 也會 FATAL
 const LIVE_ENABLED = true;        // 硬性防呆：false 時沒有 mock=1 一律 FATAL，且 jsonp() 拒絕執行
 const SCAN_GAP_MS = 40;           // 相鄰按鍵間隔 <= 此值才視為條碼機掃描（現場需實測）
@@ -83,6 +83,10 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
   let composeBase = null, newCnt = 0, newSlow = false;
   let lastGap = Infinity;                  // 最後一個字和前一個字的間隔（判斷「單獨掃到一個數字」）   // DIG 拼到一半：已拼好的內容、之後又打進幾個字、那些字是不是慢慢打的                  // 12/08：條碼機一次送兩個結尾鍵（Enter＋Enter／Tab＋Enter），第二個空的在這段時間內忽略，免得被當成「送出」
   let partNo = "", partOrig = "", partLookup = null, qtyStr = "", empId = "";
+  // 12/08：後端 scan-v1-20261208a 起移出不用工號（舊後端照舊問工號，前後端誰先更新都不會壞）；移出時顯示未結案數量（原本／移出／剩下）
+  const NOEMP_VER = "scan-v1-20261208";
+  let backendVer = "", stock = null, stockSeq = 0;   // stock: { part, s: loading|ok|fail, avail, amb }
+  const noEmp = () => backendVer >= NOEMP_VER;
   let partScan = "", partOrigText = "", partRawCode = "", partPm = "";   // partScan＝掃到的件號（已正規化、含確認碼）；partNo＝字典比對後的正式件號；partRawCode＝兩者不同時才有值；partPm＝exact/strip/miss/unloaded
   let errMsg = "", flashUntil = 0, noticeMsg = "", noticeUntil = 0;
   let okUntil = 0, okText = "", rejUntil = 0, rejText = "";
@@ -394,7 +398,53 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     document.body.dataset.state = s;
     document.body.dataset.mode = modeOf();
   }
-  function clearInput() { partNo = ""; partOrig = ""; partScan = ""; partOrigText = ""; partRawCode = ""; partPm = ""; partLookup = null; qtyStr = ""; empId = ""; }
+  function clearInput() { partNo = ""; partOrig = ""; partScan = ""; partOrigText = ""; partRawCode = ""; partPm = ""; partLookup = null; qtyStr = ""; empId = ""; stock = null; }
+
+  // ===== 移出：未結案數量（同後端 scanOut_ 的配對：件號／原始掃描值相同；0 筆且不是「完全相同」才比尾碼差 1～3 碼）=====
+  function normCase(v) { return String(v || "").toUpperCase().trim().replace(/^[A-Z]_/, "").replace(/[^A-Z0-9]/g, ""); }
+  function sufRel(a, b) {
+    if (!a || !b || a === b) return false;
+    const sh = a.length < b.length ? a : b, lo = a.length < b.length ? b : a, n = lo.length - sh.length;
+    return n >= 1 && n <= 3 && sh.length >= 8 && lo.indexOf(sh) === 0;
+  }
+  function calcStock(cases, part, raw, pm) {
+    const R = [part]; if (raw && R.indexOf(raw) < 0) R.push(raw);
+    const open = cases.filter(function (c) { return String(c.floor || "").trim() === FLOOR && Number(c.qty) > 0; })
+      .map(function (c) { return { key: normCase(c.partNo), raw: normCase(c.partNoRaw), q: Number(c.qty) }; });
+    let rows = open.filter(function (c) { return R.indexOf(c.key) >= 0 || (c.raw && R.indexOf(c.raw) >= 0); });
+    let amb = "";
+    if (!rows.length && pm !== "exact") {
+      rows = open.filter(function (c) { return R.some(function (r) { return sufRel(c.key, r); }); });
+      const ks = []; rows.forEach(function (c) { if (ks.indexOf(c.key) < 0) ks.push(c.key); });
+      if (ks.length > 1) amb = ks.join("、");
+    }
+    return { avail: rows.reduce(function (s, c) { return s + c.q; }, 0), amb: amb };
+  }
+  function queuedOut(part) {   // 已按送出、還在佇列裡的移出（後端還沒扣）
+    return queue.reduce(function (s, it) { return s + (it.kind === "OUT" && it.floor === FLOOR && it.partNo === part ? it.qty : 0); }, 0);
+  }
+  function loadStock() {
+    const part = partNo, raw = partRawCode, pm = partPm, seq = ++stockSeq;
+    if (modeOf() === "OUT" && part) stock = { part: part, s: "loading", avail: 0, amb: "" };
+    let p;
+    try { p = transport({ action: "exportAbnormalCache" }); } catch (e) { p = Promise.resolve(null); }
+    Promise.resolve(p).then(function (res) {
+      if (res && res.backendVersion) backendVer = String(res.backendVersion);
+      if (seq !== stockSeq || !stock || stock.part !== part) return scheduleRender();
+      if (!res || res.success !== true || !Array.isArray(res.cases)) { stock.s = "fail"; return scheduleRender(); }
+      const r = calcStock(res.cases, part, raw, pm);
+      stock.s = "ok"; stock.avail = Math.max(0, r.avail - queuedOut(part)); stock.amb = r.amb;
+      scheduleRender();
+    }, function () { if (seq === stockSeq && stock && stock.part === part) stock.s = "fail"; scheduleRender(); });
+  }
+  // 數量超過未結案 → 擋下（回傳 false）；查不到數量就交給後端判斷
+  function stockOk(n) {
+    if (!stock || stock.s !== "ok") return true;
+    if (stock.amb) { err("有多個相近件號（" + stock.amb + "），請找幹部處理"); return false; }
+    if (stock.avail === 0) { err("本樓層沒有這個件號的未結案異常"); return false; }
+    if (n > stock.avail) { err("移出 " + n + " 個超過未結案 " + stock.avail + " 個，請重新輸入數量"); qtyStr = ""; if (state === "OUT_CONFIRM") setState("OUT_QTY"); return false; }
+    return true;
+  }
   function hintClear() { hintPart = ""; hintRaw = ""; hintJust = false; }
   function doSwitch(m) {
     clearInput(); hintClear(); errMsg = ""; setState(m + "_PART"); beep("switch");
@@ -430,12 +480,17 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     clearInput(); errMsg = ""; setState("IN_PART"); beep("ok");
   }
   function goEmp() {
-    if (!validQty()) return;
+    const n = validQty(); if (!n) return;
+    if (noEmp()) {                       // 不用工號：先停在「確認」，畫面顯示原本／移出／剩下，再按 Enter 或掃「送出」
+      if (!stockOk(n)) return;
+      errMsg = ""; setState("OUT_CONFIRM"); beep("ok"); return;
+    }
     errMsg = ""; setState("OUT_EMP"); beep("ok");
   }
   function submitOut(id) {
     const n = parseInt(qtyStr, 10);
-    if (!enqueue("OUT", n, id)) return;
+    if (noEmp() && !stockOk(n)) return;
+    if (!enqueue("OUT", n, noEmp() ? "" : id)) return;
     clearInput(); hintJust = !!hintPart; errMsg = ""; setState("OUT_PART"); beep("ok");   // 提示保留上一件（標題加「剛移出」），直到下一個件號／取消／切模式／閒置
   }
   function onOk() {
@@ -482,17 +537,17 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
       const r = normPart(raw);
       if (!r.ok) return err(r.msg);
       applyScan(r.part, r.orig); qtyStr = "";
-      if (state === "OUT_PART") { hintPart = partNo; hintRaw = partScan; hintJust = false; hintT0 = performance.now(); renderHint("OUT"); }   // 移出才有提示：同步查記憶體 Map 並立刻畫出，不等網路、不等 rAF
+      if (state === "OUT_PART") { hintPart = partNo; hintRaw = partScan; hintJust = false; hintT0 = performance.now(); renderHint("OUT"); loadStock(); }   // 移出才有提示：同步查記憶體 Map 並立刻畫出，不等網路、不等 rAF
       errMsg = ""; beep("ok");
       return setState(modeOf() + "_QTY");
     }
     if (state === "IN_QTY" || state === "OUT_QTY") {
       if (isDigits) {
         if (!scanned) { if (appendDigits(cmd)) onOk(); return; }      // HUMAN-D
-        if (cmd.length === 1) { if (appendDigits(cmd)) { beep("digit"); if (state === "OUT_QTY") { errMsg = ""; setState("OUT_EMP"); } } return; } // SCAN1D（移出：游標直接跳工號，還可繼續掃數字）
+        if (cmd.length === 1) { if (appendDigits(cmd)) { beep("digit"); if (state === "OUT_QTY" && !noEmp()) { errMsg = ""; setState("OUT_EMP"); } } return; } // SCAN1D（移出要工號時：游標直接跳工號，還可繼續掃數字）
         return err("這像是件號，現在要輸入數量");                       // SCAN-ND
       }
-      if (state === "OUT_QTY" && isEmpCard) return setEmp(cmd.slice(1));
+      if (state === "OUT_QTY" && isEmpCard) { if (noEmp()) return notice("移出不用工號卡，已略過", NOTICE_MS); return setEmp(cmd.slice(1)); }
       return err("現在要輸入數量（剛剛掃到 " + t + "）");
     }
     if (state === "OUT_EMP") {
@@ -503,6 +558,17 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
       else if (isDigits && !scanned && cmd.length === 5) id = cmd;
       if (!id) return err("請掃工號卡（E＋5 碼）");
       return setEmp(id);
+    }
+    if (state === "OUT_CONFIRM" && noEmp()) {
+      if (isEmpCard) return notice("移出不用工號卡，已略過", NOTICE_MS);
+      if (isDigits && cmd.length <= 4) {          // 改數量（重新輸入）
+        const n = parseInt(cmd, 10);
+        if (!(n >= 1 && n <= QTY_MAX)) return err("數量必須是 1～" + QTY_MAX + " 的整數");
+        qtyStr = String(n); errMsg = "";
+        if (stockOk(n)) beep("digit");
+        return;
+      }
+      return err("按 Enter 或掃「送出」確認，或掃「取消」");
     }
     if (state === "OUT_CONFIRM") {
       if (isEmpCard) { empId = cmd.slice(1); errMsg = ""; beep("digit"); return; }   // 換工號
@@ -550,6 +616,7 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
       if (buf) { buf = buf.slice(0, -1); tokSlow = true; if (!buf) resetTok(); }
       else if ((state === "IN_QTY" || state === "OUT_QTY") && qtyStr) qtyStr = qtyStr.slice(0, -1);
       else if (state === "OUT_EMP" && qtyStr) { qtyStr = qtyStr.slice(0, -1); if (!qtyStr) setState("OUT_QTY"); }
+      else if (state === "OUT_CONFIRM" && noEmp()) setState("OUT_QTY");      // 回到數量，可以再刪
       else if (state === "OUT_CONFIRM") { empId = ""; setState("OUT_EMP"); }
       scheduleRender();
       return;
@@ -594,7 +661,7 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
       // 數量階段：拼好的數字先放進數量（不送出，同條碼機掃數字卡），再處理掃到的（工號卡、送出卡、快速數量卡）
       if (state === "IN_PART" || state === "OUT_PART") { /* 丟掉 a */ }
       else if (/^\d+$/.test(a) && (state === "IN_QTY" || state === "OUT_QTY" || (state === "OUT_EMP" && a.length <= 4))) {
-        if (appendDigits(a) && state === "OUT_QTY") setState("OUT_EMP");
+        if (appendDigits(a) && state === "OUT_QTY" && !noEmp()) setState("OUT_EMP");
       } else handleToken(a, false);
       handleToken(b, true);
       scheduleRender();
@@ -648,7 +715,7 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
       qty: String(it.qty), clientId: it.clientId };
     if (it.partRaw) params.partRaw = it.partRaw;     // 舊版佇列項目沒有 partRaw／pm → 不送，照舊
     if (it.pm) params.pm = it.pm;
-    if (it.kind === "IN") params.partName = it.partName; else params.employeeId = it.employeeId;
+    if (it.kind === "IN") params.partName = it.partName; else if (it.employeeId) params.employeeId = it.employeeId;
     let finished = false;
     const finish = function (res) {
       if (finished) return; finished = true; clearTimeout(timer);
@@ -684,10 +751,13 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
       info = "已儲存 " + (res.caseNo || "");
       text = res.caseNo || "";
     } else {
-      const nm = maskName(res.employeeName || it.employeeId);
+      const nm = maskName(res.employeeName || it.employeeId || "");
       const closed = (res.closedCases || []).length;
-      info = nm + " 已移出" + (closed ? "（結案 " + closed + " 案）" : "");
-      text = nm + " 移出 " + it.partNo + " " + (it.partName || "") + " ×" + it.qty;
+      const left = typeof res.remainingTotal === "number" ? res.remainingTotal : null;
+      const was = left !== null ? left + it.qty : null;
+      info = (nm ? nm + " " : "") + "已移出" + (left !== null ? "，原本 " + was + "，剩 " + left : "") + (closed ? "（結案 " + closed + " 案）" : "");
+      text = (nm ? nm + " " : "") + "移出 " + it.partNo + " " + (it.partName || "") + " ×" + it.qty + (left !== null ? "｜原本 " + was + " 個，剩 " + left + " 個" : "");
+      if (stock && stock.part === it.partNo && modeOf() === "OUT") loadStock();   // 同一件還在畫面上：重抓數量
     }
     if (r) { r.status = "done"; r.info = info; saveRecent(); }
     dropHead(it);
@@ -813,7 +883,9 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     renderHint(mode);
 
     // 步驟條
-    const stepIdx = (state === "IN_PART" || state === "OUT_PART") ? 0 : (state === "IN_QTY" || state === "OUT_QTY") ? 1 : state === "OUT_EMP" ? 2 : state === "OUT_CONFIRM" ? 3 : -1;
+    const ne = noEmp();
+    const stepIdx = (state === "IN_PART" || state === "OUT_PART") ? 0 : (state === "IN_QTY" || state === "OUT_QTY") ? 1 : state === "OUT_EMP" ? 2 : state === "OUT_CONFIRM" ? (ne ? 2 : 3) : -1;
+    setText(document.querySelector('#steps [data-step="emp"]'), ne ? "③ 確認" : "③ 工號");
     ["part", "qty", "emp"].forEach(function (s, i) {
       const el = document.querySelector('#steps [data-step="' + s + '"]');
       el.classList.toggle("on", i === stepIdx);
@@ -821,7 +893,7 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     });
 
     // 主區
-    setText($("hint"), state === "FATAL" ? fatalMsg : (state === "OUT_EMP" && qtyStr) ? "移出：請掃 工號卡（數量可繼續掃數字）" : (state === "IN_QTY" && qtyStr) ? "再掃 送出（或繼續掃數字）" : (HINTS[state] || ""));
+    setText($("hint"), state === "FATAL" ? fatalMsg : (state === "OUT_CONFIRM" && ne) ? "移出：按 Enter 或掃 送出 確認" : (state === "OUT_QTY" && ne && qtyStr) ? "移出：輸入完按 Enter 或掃 送出" : (state === "OUT_EMP" && qtyStr) ? "移出：請掃 工號卡（數量可繼續掃數字）" : (state === "IN_QTY" && qtyStr) ? "再掃 送出（或繼續掃數字）" : (HINTS[state] || ""));
     const inPart = stepIdx === 0, inQty = stepIdx === 1, inEmp = stepIdx === 2;
     field($("partVal"), inPart ? buf : partNo, "＿＿＿＿＿＿＿＿", inPart);
     const nm = $("partName");
@@ -833,8 +905,9 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     } else { setText(nm, ""); $("partNameBox").style.visibility = "hidden"; }
     setText($("partOrig"), (!inPart && partOrig) ? "原始：" + partOrig : "");
     field($("qtyVal"), inQty ? qtyStr + buf : qtyStr, "＿＿＿", inQty);
-    show($("empRow"), mode === "OUT");
+    show($("empRow"), mode === "OUT" && !ne);
     field($("empVal"), inEmp ? buf : empId, "＿＿＿＿＿", inEmp);
+    renderStock(mode, inQty ? qtyStr + (/^\d*$/.test(buf) ? buf : "") : qtyStr);
 
     const eb = $("errBar");
     if (errMsg) { setText(eb, errMsg); eb.className = ""; }
@@ -874,6 +947,30 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
     const dbg = $("dbg");
     show(dbg, DEBUG);
     if (DEBUG) setText(dbg, lastInfo ? "間隔 " + Math.round(lastInfo.gap) + " ms｜" + (lastInfo.scanned ? "掃描" : "手打") + "｜" + lastInfo.raw : "（尚無輸入）");
+  }
+  // 移出：原本／移出／剩下
+  function renderStock(mode, q) {
+    const el = $("stockBox");
+    const on = mode === "OUT" && !!stock && (state === "OUT_QTY" || state === "OUT_EMP" || state === "OUT_CONFIRM");
+    let html = "", cls = "";
+    if (on) {
+      const n = parseInt(q, 10) || 0;
+      if (stock.s === "loading") { html = "查詢未結案數量中…"; cls = "st-load"; }
+      else if (stock.s === "fail") { html = "查不到未結案數量（送出後由系統檢查）"; cls = "st-load"; }
+      else if (stock.amb) { html = "有多個相近件號（" + esc(stock.amb) + "），請找幹部處理"; cls = "st-bad"; }
+      else if (stock.avail === 0) { html = "本樓層沒有這個件號的未結案異常"; cls = "st-bad"; }
+      else {
+        const a = stock.avail;
+        html = '原本 <b>' + a + '</b> 個';
+        if (n > 0 && n <= a) html += '<i>→</i>移出 <b>' + n + '</b> 個<i>→</i>剩 <b class="left">' + (a - n) + '</b> 個';
+        else if (n > a) { html += '<i>→</i>移出 <b>' + n + '</b> 個<i>→</i><b>超過 ' + (n - a) + ' 個</b>'; cls = "st-bad"; }
+        else html += '<span class="st-sub">（請輸入數量）</span>';
+        if (!cls) cls = "st-ok";
+      }
+    }
+    show(el, on);
+    if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+    el.className = on ? cls : "hidden";
   }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
 
@@ -946,6 +1043,13 @@ const RETRY_CODES = ["LOCK_TIMEOUT", "INTERNAL", "UNKNOWN_ACTION"];
 
     loadDict();
     loadHint();
+    const ping = function () {   // 後端版本（決定移出要不要問工號）；查不到就照舊問工號
+      let p;
+      try { p = transport({ action: "ping" }); } catch (e) { return; }
+      Promise.resolve(p).then(function (r) { if (r && r.backendVersion) { backendVer = String(r.backendVersion); scheduleRender(); } }, function () {});
+    };
+    ping();
+    setInterval(ping, HINT_RELOAD_MS);
     setInterval(loadHint, HINT_RELOAD_MS);
     window.addEventListener("focus", function () { if (Date.now() - hintLoadTs > 60000) loadHint(); });
     setInterval(pump, POLL_MS);

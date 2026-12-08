@@ -128,6 +128,14 @@ body[data-hint="1"] .val.qty { font-size: 7vh; }
   padding: 0.5vh 1.5vw; border-radius: 1vh;
 }
 #errBar.idle { visibility: hidden; }
+/* 12/08 移出：原本／移出／剩下 */
+#stockBox { margin-top: 0.6vh; padding: 0.4vh 1.2vw; border-radius: 1.2vh; font-size: 4.6vh; font-weight: 700; line-height: 1.25; background: #fff; border: 0.4vh solid var(--line); }
+#stockBox b { font-size: 6.4vh; font-weight: 900; font-family: var(--mono); padding: 0 0.4vw; }
+#stockBox b.left { color: var(--green); }
+#stockBox i { font-style: normal; color: var(--muted); padding: 0 1.2vw; }
+#stockBox .st-sub { font-size: 3.4vh; color: var(--muted); font-weight: 400; }
+#stockBox.st-load { color: var(--muted); font-weight: 400; font-size: 3.6vh; }
+#stockBox.st-bad { color: var(--red); background: var(--err-bg); border-color: var(--red); }
 #errBar.notice { background: var(--amber-bg); color: var(--amber); }
 
 /* 警示條 */
